@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Coin Collector - Multiplayer</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            color: white;
+            overflow: hidden;
+        }
+
+        #container {
+            text-align: center;
+            max-height: 96vh;
+            overflow-y: auto;
+            padding: 10px;
+        }
+
+        h1 {
+            margin-bottom: 10px;
+            font-size: 24px;
+            text-shadow: 2px 2px 4px rgba(0, 0, 0, 0.3);
+        }
+
+        #gameCanvas {
+            border: 4px solid white;
+            border-radius: 8px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+            background: #2c3e50;
+            display: block;
+            margin: 0 auto 10px;
+            max-width: 90vw;
+            max-height: 50vh;
+            width: 800px;
+            height: 800px;
+        }
+
+        @media (max-height: 900px) {
+            #gameCanvas {
+                width: 600px;
+                height: 600px;
+            }
+        }
+
+        @media (max-height: 700px) {
+            #gameCanvas {
+                width: 500px;
+                height: 500px;
+            }
+        }
+
+        #status {
+            font-size: 16px;
+            margin-bottom: 8px;
+            padding: 8px 16px;
+            background: rgba(0, 0, 0, 0.3);
+            border-radius: 8px;
+            display: inline-block;
+        }
+
+        #scoreboard {
+            margin-top: 10px;
+            padding: 10px;
+            background: rgba(0, 0, 0, 0.3);
+            border-radius: 8px;
+            display: inline-block;
+            min-width: 200px;
+        }
+
+        .score-item {
+            margin: 3px 0;
+            font-size: 14px;
+        }
+
+        .player-indicator {
+            display: inline-block;
+            width: 20px;
+            height: 20px;
+            border-radius: 50%;
+            margin-right: 8px;
+            vertical-align: middle;
+        }
+
+        #controls {
+            margin-top: 10px;
+            font-size: 13px;
+            opacity: 0.9;
+        }
+
+        .connection-status {
+            padding: 6px 12px;
+            border-radius: 20px;
+            font-size: 13px;
+            margin-bottom: 10px;
+            display: inline-block;
+        }
+
+        .connected {
+            background: #27ae60;
+        }
+
+        .disconnected {
+            background: #e74c3c;
+        }
+
+        .waiting {
+            background: #f39c12;
+        }
+    </style>
+</head>
+
+<body>
+    <div id="container">
+        <h1>🪙 Coin Collector</h1>
+        <div id="connectionStatus" class="connection-status disconnected">Connecting...</div>
+        <div id="status">Waiting for players...</div>
+        <canvas id="gameCanvas" width="800" height="800"></canvas>
+        <div id="scoreboard">
+            <strong>Scoreboard</strong>
+            <div id="scores"></div>
+        </div>
+        <div id="controls">
+            Use WASD or Arrow Keys to move
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const statusEl = document.getElementById('status');
+        const scoresEl = document.getElementById('scores');
+        const connectionEl = document.getElementById('connectionStatus');
+
+        const MAP_SIZE = 800;
+        const PLAYER_SIZE = 30;
+        const COIN_SIZE = 20;
+        const INTERPOLATION_DELAY = 100; // ms behind server for smooth interpolation
+
+        let ws;
+        let myPlayerId = null;
+        let players = new Map();
+        let coins = new Map();
+        let input = { x: 0, y: 0 };
+        let lastInputSent = { x: 0, y: 0 };
+
+        // State buffer for interpolation
+        const stateBuffer = [];
+
+        // Connect to server
+        function connect() {
+            ws = new WebSocket('ws://localhost:8080');
+
+            ws.onopen = () => {
+                console.log('Connected to server');
+                connectionEl.textContent = 'Connected';
+                connectionEl.className = 'connection-status connected';
+            };
+
+            ws.onmessage = (event) => {
+                const msg = JSON.parse(event.data);
+                handleMessage(msg);
+            };
+
+            ws.onerror = (error) => {
+                console.error('WebSocket error:', error);
+                connectionEl.textContent = 'Connection Error';
+                connectionEl.className = 'connection-status disconnected';
+            };
+
+            ws.onclose = () => {
+                console.log('Disconnected from server');
+                connectionEl.textContent = 'Disconnected';
+                connectionEl.className = 'connection-status disconnected';
+                statusEl.textContent = 'Disconnected. Refresh to reconnect.';
+            };
+        }
+
+        function handleMessage(msg) {
+            switch (msg.type) {
+                case 'init':
+                    myPlayerId = msg.playerId;
+                    statusEl.textContent = `You are Player ${myPlayerId}. Game Started!`;
+                    connectionEl.textContent = 'Playing';
+                    connectionEl.className = 'connection-status connected';
+
+                    // Initialize players
+                    msg.players.forEach(p => {
+                        players.set(p.id, {
+                            ...p,
+                            renderX: p.x,
+                            renderY: p.y
+                        });
+                    });
+
+                    // Initialize coins
+                    msg.coins.forEach(c => {
+                        coins.set(c.id, c);
+                    });
+                    break;
+
+                case 'playerJoined':
+                    players.set(msg.player.id, {
+                        ...msg.player,
+                        renderX: msg.player.x,
+                        renderY: msg.player.y
+                    });
+
+                    statusEl.textContent = `Player ${msg.player.id} joined! Collect coins!`;
+                    break;
+
+                case 'playerLeft':
+                    players.delete(msg.playerId);
+                    break;
+
+                case 'state':
+                    // Add state to buffer for interpolation
+                    stateBuffer.push({
+                        timestamp: msg.timestamp,
+                        players: msg.players,
+                        coins: msg.coins
+                    });
+
+                    // Keep buffer size reasonable
+                    if (stateBuffer.length > 20) {
+                        stateBuffer.shift();
+                    }
+                    break;
+
+                case 'coinSpawned':
+                    coins.set(msg.coin.id, msg.coin);
+                    break;
+
+                case 'coinCollected':
+                    coins.delete(msg.coinId);
+
+                    const player = players.get(msg.playerId);
+                    if (player) {
+                        player.score = msg.score;
+                    }
+                    break;
+            }
+
+            updateScoreboard();
+        }
+
+        function updateScoreboard() {
+            const sortedPlayers = Array.from(players.values())
+                .sort((a, b) => b.score - a.score);
+
+            scoresEl.innerHTML = sortedPlayers.map(p => `
+        <div class="score-item">
+          <span class="player-indicator" style="background: ${p.color}"></span>
+          Player ${p.id}${p.id === myPlayerId ? ' (You)' : ''}: ${p.score}
+        </div>
+      `).join('');
+        }
+
+        // Input handling
+        const keys = {};
+
+        window.addEventListener('keydown', (e) => {
+            keys[e.key.toLowerCase()] = true;
+            updateInput();
+        });
+
+        window.addEventListener('keyup', (e) => {
+            keys[e.key.toLowerCase()] = false;
+            updateInput();
+        });
+
+        function updateInput() {
+            const newInput = { x: 0, y: 0 };
+
+            if (keys['w'] || keys['arrowup']) newInput.y = -1;
+            if (keys['s'] || keys['arrowdown']) newInput.y = 1;
+            if (keys['a'] || keys['arrowleft']) newInput.x = -1;
+            if (keys['d'] || keys['arrowright']) newInput.x = 1;
+
+            // Normalize diagonal movement
+            if (newInput.x !== 0 && newInput.y !== 0) {
+                const len = Math.sqrt(newInput.x * newInput.x + newInput.y * newInput.y);
+                newInput.x /= len;
+                newInput.y /= len;
+            }
+
+            input = newInput;
+
+            // Send input to server if changed
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                if (input.x !== lastInputSent.x || input.y !== lastInputSent.y) {
+                    ws.send(JSON.stringify({
+                        type: 'input',
+                        input: input
+                    }));
+                    lastInputSent = { ...input };
+                }
+            }
+        }
+
+        // Interpolation
+        function interpolateState() {
+            if (stateBuffer.length < 2) return;
+
+            const now = Date.now();
+            const renderTime = now - INTERPOLATION_DELAY;
+
+            // Find the two states to interpolate between
+            let from = null;
+            let to = null;
+
+            for (let i = 0; i < stateBuffer.length - 1; i++) {
+                if (stateBuffer[i].timestamp <= renderTime && stateBuffer[i + 1].timestamp >= renderTime) {
+                    from = stateBuffer[i];
+                    to = stateBuffer[i + 1];
+                    break;
+                }
+            }
+
+            if (!from || !to) {
+                // Use latest state if we can't interpolate
+                const latest = stateBuffer[stateBuffer.length - 1];
+                if (latest) {
+                    latest.players.forEach(p => {
+                        const player = players.get(p.id);
+                        if (player) {
+                            player.renderX = p.x;
+                            player.renderY = p.y;
+                            player.score = p.score;
+                        }
+                    });
+                }
+                return;
+            }
+
+            // Calculate interpolation factor
+            const t = (renderTime - from.timestamp) / (to.timestamp - from.timestamp);
+
+            // Interpolate player positions
+            from.players.forEach(fromPlayer => {
+                const toPlayer = to.players.find(p => p.id === fromPlayer.id);
+                if (!toPlayer) return;
+
+                const player = players.get(fromPlayer.id);
+                if (player) {
+                    player.renderX = fromPlayer.x + (toPlayer.x - fromPlayer.x) * t;
+                    player.renderY = fromPlayer.y + (toPlayer.y - fromPlayer.y) * t;
+                    player.score = toPlayer.score;
+                }
+            });
+
+            // Clean old states
+            while (stateBuffer.length > 0 && stateBuffer[0].timestamp < renderTime - 1000) {
+                stateBuffer.shift();
+            }
+        }
+
+        // Render
+        function render() {
+            ctx.clearRect(0, 0, MAP_SIZE, MAP_SIZE);
+
+            // Draw grid
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+            ctx.lineWidth = 1;
+            for (let i = 0; i <= MAP_SIZE; i += 50) {
+                ctx.beginPath();
+                ctx.moveTo(i, 0);
+                ctx.lineTo(i, MAP_SIZE);
+                ctx.stroke();
+
+                ctx.beginPath();
+                ctx.moveTo(0, i);
+                ctx.lineTo(MAP_SIZE, i);
+                ctx.stroke();
+            }
+
+            // Draw coins
+            coins.forEach(coin => {
+                ctx.fillStyle = '#FFD700';
+                ctx.strokeStyle = '#FFA500';
+                ctx.lineWidth = 2;
+
+                ctx.beginPath();
+                ctx.arc(coin.x + COIN_SIZE / 2, coin.y + COIN_SIZE / 2, COIN_SIZE / 2, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.stroke();
+
+                // Coin shine effect
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
+                ctx.beginPath();
+                ctx.arc(coin.x + COIN_SIZE / 2 - 3, coin.y + COIN_SIZE / 2 - 3, 3, 0, Math.PI * 2);
+                ctx.fill();
+            });
+
+            // Draw players
+            players.forEach(player => {
+                const x = player.renderX;
+                const y = player.renderY;
+
+                // Shadow
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
+                ctx.fillRect(x + 3, y + 3, PLAYER_SIZE, PLAYER_SIZE);
+
+                // Player
+                ctx.fillStyle = player.color;
+                ctx.fillRect(x, y, PLAYER_SIZE, PLAYER_SIZE);
+
+                // Highlight for current player
+                if (player.id === myPlayerId) {
+                    ctx.strokeStyle = 'white';
+                    ctx.lineWidth = 3;
+                    ctx.strokeRect(x - 2, y - 2, PLAYER_SIZE + 4, PLAYER_SIZE + 4);
+                }
+
+                // Player ID
+                ctx.fillStyle = 'white';
+                ctx.font = 'bold 14px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText(`P${player.id}`, x + PLAYER_SIZE / 2, y - 8);
+            });
+        }
+
+        // Game loop
+        function gameLoop() {
+            interpolateState();
+            render();
+            requestAnimationFrame(gameLoop);
+        }
+
+        // Start
+        connect();
+        gameLoop();
+    </script>
+</body>
+
+</html>
